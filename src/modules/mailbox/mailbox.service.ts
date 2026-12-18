@@ -1,10 +1,10 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Prisma } from "@prisma/client";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
-import * as nodemailer from "nodemailer";
 import { Subject } from "rxjs";
+import { MailTransportService } from "../../common/mail-transport.service";
 import { PrismaService } from "../../common/prisma.service";
 
 const emailAttachmentListSelect = {
@@ -30,7 +30,8 @@ export class MailboxService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly config: ConfigService
+    private readonly config: ConfigService,
+    private readonly mailTransport: MailTransportService
   ) {}
 
   onModuleInit() {
@@ -332,37 +333,31 @@ export class MailboxService implements OnModuleInit, OnModuleDestroy {
     }
 
     const subject = thread.subject.toLowerCase().startsWith("re:") ? thread.subject : `Re: ${thread.subject}`;
-    const transporter = nodemailer.createTransport({
-      host: this.config.get<string>("MAIL_HOST"),
-      port: Number(this.config.get<string>("MAIL_PORT") ?? 587),
-      secure: this.isSecureMail(),
-      auth: {
-        user: this.config.get<string>("MAIL_USERNAME"),
-        pass: this.config.get<string>("MAIL_PASSWORD")
-      }
-    });
-
-    const fromAddress = this.config.get<string>("MAIL_FROM_ADDRESS") ?? this.config.get<string>("MAIL_USERNAME");
-    const fromName = this.config.get<string>("MAIL_FROM_NAME") ?? "E Electrics Ltd";
-    const sent = await transporter.sendMail({
-      from: `"${fromName}" <${fromAddress}>`,
-      to,
-      subject,
-      text: body,
-      html: richText(body),
-      inReplyTo: formatMessageId(replyToMessage?.messageId),
-      references: formatMessageId(replyToMessage?.messageId),
-      attachments: attachments.map((attachment) => ({
-        filename: attachment.originalname,
-        content: attachment.buffer,
-        contentType: attachment.mimetype
-      }))
-    });
+    const { fromAddress, fromName } = this.mailTransport.getFromIdentity();
+    let sentMessageId: string | undefined;
+    try {
+      const sent = await this.mailTransport.sendMail({
+        to,
+        subject,
+        text: body,
+        html: richText(body),
+        inReplyTo: formatMessageId(replyToMessage?.messageId),
+        references: formatMessageId(replyToMessage?.messageId),
+        attachments: attachments.map((attachment) => ({
+          filename: attachment.originalname,
+          content: attachment.buffer,
+          contentType: attachment.mimetype
+        }))
+      });
+      sentMessageId = sent.messageId;
+    } catch (error) {
+      throw new ServiceUnavailableException(error instanceof Error ? error.message : "Failed to send email reply");
+    }
 
     const message = await this.prisma.emailMessage.create({
       data: {
         threadId: id,
-        messageId: sent.messageId,
+        messageId: sentMessageId,
         direction: "OUTBOUND",
         fromEmail: fromAddress,
         fromName,
@@ -403,31 +398,25 @@ export class MailboxService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException("Email text or attachment is required");
     }
 
-    const transporter = nodemailer.createTransport({
-      host: this.config.get<string>("MAIL_HOST"),
-      port: Number(this.config.get<string>("MAIL_PORT") ?? 587),
-      secure: this.isSecureMail(),
-      auth: {
-        user: this.config.get<string>("MAIL_USERNAME"),
-        pass: this.config.get<string>("MAIL_PASSWORD")
-      }
-    });
-
-    const fromAddress = this.config.get<string>("MAIL_FROM_ADDRESS") ?? this.config.get<string>("MAIL_USERNAME");
-    const fromName = this.config.get<string>("MAIL_FROM_NAME") ?? "E Electrics Ltd";
-    const sent = await transporter.sendMail({
-      from: `"${fromName}" <${fromAddress}>`,
-      to,
-      cc,
-      subject,
-      text: body,
-      html: richText(body),
-      attachments: attachments.map((attachment) => ({
-        filename: attachment.originalname,
-        content: attachment.buffer,
-        contentType: attachment.mimetype
-      }))
-    });
+    const { fromAddress, fromName } = this.mailTransport.getFromIdentity();
+    let sentMessageId: string | undefined;
+    try {
+      const sent = await this.mailTransport.sendMail({
+        to,
+        cc,
+        subject,
+        text: body,
+        html: richText(body),
+        attachments: attachments.map((attachment) => ({
+          filename: attachment.originalname,
+          content: attachment.buffer,
+          contentType: attachment.mimetype
+        }))
+      });
+      sentMessageId = sent.messageId;
+    } catch (error) {
+      throw new ServiceUnavailableException(error instanceof Error ? error.message : "Failed to send email");
+    }
 
     const clientRecord = await this.findRelatedClient(to);
     const thread = await this.prisma.emailThread.create({
@@ -441,7 +430,7 @@ export class MailboxService implements OnModuleInit, OnModuleDestroy {
         lastMessageAt: new Date(),
         messages: {
           create: {
-            messageId: sent.messageId,
+            messageId: sentMessageId,
             direction: "OUTBOUND",
             fromEmail: fromAddress,
             fromName,
@@ -791,12 +780,6 @@ export class MailboxService implements OnModuleInit, OnModuleDestroy {
     if (documentClientId) return this.prisma.client.findUnique({ where: { id: documentClientId } });
     if (!email) return undefined;
     return this.prisma.client.findFirst({ where: { email } });
-  }
-
-  private isSecureMail() {
-    const encryption = (this.config.get<string>("MAIL_ENCRYPTION") ?? "").toLowerCase();
-    const port = Number(this.config.get<string>("MAIL_PORT") ?? 587);
-    return encryption === "ssl" || port === 465;
   }
 }
 

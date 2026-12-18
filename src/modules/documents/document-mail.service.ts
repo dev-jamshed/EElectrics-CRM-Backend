@@ -1,46 +1,24 @@
 import { Injectable } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
-import * as nodemailer from "nodemailer";
+import { MailAttachmentInput, MailTransportService } from "../../common/mail-transport.service";
 
 const LOGO_URL = "https://res.cloudinary.com/djneoqoqk/image/upload/v1734727264/email_logo_aqoox6.png";
 const ARROW_URL = "https://res.cloudinary.com/djneoqoqk/image/upload/v1706693281/icons8-down-right-64_jbnhgq.png";
 
 @Injectable()
 export class DocumentMailService {
-  constructor(private readonly config: ConfigService) {}
+  constructor(private readonly mailTransport: MailTransportService) {}
 
   async sendDocumentMail(document: any) {
     const to = document.client?.email;
     if (!to) throw new Error("Client email is missing");
 
-    const transporter = nodemailer.createTransport({
-      host: this.config.get<string>("MAIL_HOST"),
-      port: Number(this.config.get<string>("MAIL_PORT") ?? 587),
-      secure: this.isSecureMail(),
-      auth: {
-        user: this.config.get<string>("MAIL_USERNAME"),
-        pass: this.config.get<string>("MAIL_PASSWORD")
-      }
-    });
-
-    const fromAddress = this.config.get<string>("MAIL_FROM_ADDRESS") ?? this.config.get<string>("MAIL_USERNAME");
-    const fromName = this.config.get<string>("MAIL_FROM_NAME") ?? "E Electrics Ltd";
-    const subject = oldCrmSubject(document);
-
-    await transporter.sendMail({
-      from: `"${fromName}" <${fromAddress}>`,
+    await this.mailTransport.sendMail({
       to,
       cc: document.cc || undefined,
-      subject,
+      subject: oldCrmSubject(document),
       html: renderEmailHtml(document),
       attachments: buildMailAttachments(document)
     });
-  }
-
-  private isSecureMail() {
-    const encryption = (this.config.get<string>("MAIL_ENCRYPTION") ?? "").toLowerCase();
-    const port = Number(this.config.get<string>("MAIL_PORT") ?? 587);
-    return encryption === "ssl" || port === 465;
   }
 }
 
@@ -48,14 +26,14 @@ function renderEmailHtml(document: any) {
   return document.type === "BOOKING" ? renderBookingEmail(document) : renderDocumentEmail(document);
 }
 
-function buildMailAttachments(document: any) {
+function buildMailAttachments(document: any): MailAttachmentInput[] {
   if (!document.sendImages || !Array.isArray(document.attachments)) return [];
   return document.attachments
     .map((attachment: any, index: number) => dataUrlToAttachment(attachment, index))
-    .filter(Boolean);
+    .filter((item: MailAttachmentInput | null): item is MailAttachmentInput => Boolean(item));
 }
 
-function dataUrlToAttachment(attachment: any, index: number) {
+function dataUrlToAttachment(attachment: any, index: number): MailAttachmentInput | null {
   const dataUrl = String(attachment.dataUrl ?? "");
   const match = dataUrl.match(/^data:([^;,]+)?(;base64)?,(.*)$/s);
   if (!match) return null;
