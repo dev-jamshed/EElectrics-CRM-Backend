@@ -1,6 +1,8 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { randomUUID } from "crypto";
 import * as nodemailer from "nodemailer";
+import { Resend, type CreateEmailOptions } from "resend";
 
 export type MailAttachmentInput = {
   filename: string;
@@ -11,11 +13,13 @@ export type MailAttachmentInput = {
 export type SendMailPayload = {
   to: string;
   cc?: string;
+  replyTo?: string;
   subject: string;
   text?: string;
   html?: string;
   inReplyTo?: string;
   references?: string;
+  idempotencyKey?: string;
   attachments?: MailAttachmentInput[];
 };
 
@@ -24,8 +28,12 @@ export type SendMailResult = {
   provider: "resend" | "brevo" | "smtp";
 };
 
+const MAX_RESEND_ATTEMPTS = 3;
+
 @Injectable()
 export class MailTransportService {
+  private readonly logger = new Logger(MailTransportService.name);
+
   constructor(private readonly config: ConfigService) {}
 
   getFromIdentity() {
@@ -55,54 +63,92 @@ export class MailTransportService {
   }
 
   private async sendViaResend(payload: SendMailPayload, apiKey: string): Promise<SendMailResult> {
+    const resend = new Resend(apiKey);
     const { fromAddress, fromName } = this.getFromIdentity();
+    const resendFromAddress = this.config.get<string>("RESEND_FROM_ADDRESS")?.trim() || fromAddress;
+    const replyTo =
+      payload.replyTo?.trim() ||
+      (resendFromAddress.toLowerCase() !== fromAddress.toLowerCase() ? fromAddress : undefined);
+
     const to = parseRecipients(payload.to);
     const cc = parseRecipients(payload.cc);
     const headers: Record<string, string> = {};
     if (payload.inReplyTo) headers["In-Reply-To"] = payload.inReplyTo;
     if (payload.references) headers.References = payload.references;
 
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from: `${fromName} <${fromAddress}>`,
-        to,
-        ...(cc.length ? { cc } : {}),
-        subject: payload.subject,
-        ...(payload.html ? { html: payload.html } : {}),
-        ...(payload.text ? { text: payload.text } : {}),
-        ...(Object.keys(headers).length ? { headers } : {}),
-        ...(payload.attachments?.length
-          ? {
-              attachments: payload.attachments.map((item) => ({
-                filename: item.filename,
-                content: item.content.toString("base64"),
-                ...(item.contentType ? { content_type: item.contentType } : {})
-              }))
-            }
-          : {})
-      }),
-      signal: AbortSignal.timeout(20_000)
-    });
+    const baseOptions = {
+      from: `${fromName} <${resendFromAddress}>`,
+      to,
+      ...(cc.length ? { cc } : {}),
+      ...(replyTo ? { replyTo } : {}),
+      subject: payload.subject,
+      ...(Object.keys(headers).length ? { headers } : {}),
+      ...(payload.attachments?.length
+        ? {
+            attachments: payload.attachments.map((item) => ({
+              filename: item.filename,
+              content: item.content,
+              ...(item.contentType ? { contentType: item.contentType } : {})
+            }))
+          }
+        : {})
+    };
 
-    const data = (await response.json().catch(() => ({}))) as { id?: string; message?: string; error?: string };
-    if (!response.ok) {
-      const detail = data.message || data.error || `HTTP ${response.status}`;
-      throw new Error(`Resend API error: ${detail}`);
+    const emailOptions: CreateEmailOptions = payload.html
+      ? {
+          ...baseOptions,
+          html: payload.html,
+          ...(payload.text ? { text: payload.text } : {})
+        }
+      : {
+          ...baseOptions,
+          text: payload.text ?? ""
+        };
+
+    const idempotencyKey = (payload.idempotencyKey?.trim() || randomUUID()).slice(0, 256);
+
+    for (let attempt = 0; attempt < MAX_RESEND_ATTEMPTS; attempt += 1) {
+      const { data, error, headers: responseHeaders } = await resend.emails.send(emailOptions, {
+        idempotencyKey
+      });
+
+      if (!error) {
+        this.logger.log(`Email sent via Resend (id=${data?.id ?? "unknown"}, to=${to.join(",")})`);
+        return {
+          messageId: data?.id ? `<${data.id}@resend.dev>` : undefined,
+          provider: "resend"
+        };
+      }
+
+      const rawStatus = "statusCode" in error ? (error as { statusCode?: unknown }).statusCode : undefined;
+      const statusCode = typeof rawStatus === "number" ? rawStatus : rawStatus === null ? null : undefined;
+      const retryable =
+        statusCode === null ||
+        statusCode === 429 ||
+        (typeof statusCode === "number" && statusCode >= 500) ||
+        error.name === "rate_limit_exceeded" ||
+        error.name === "internal_server_error";
+      const isLastAttempt = attempt === MAX_RESEND_ATTEMPTS - 1;
+
+      if (!retryable || isLastAttempt) {
+        this.logger.warn(`Resend send failed (status=${statusCode ?? error.name}): ${error.message}`);
+        throw new Error(`Resend API error: ${error.message}`);
+      }
+
+      const effectiveStatus = statusCode === 429 || error.name === "rate_limit_exceeded" ? 429 : (statusCode ?? null);
+      const delayMs = retryDelayMs(effectiveStatus, responseHeaders?.["retry-after"], attempt);
+      await sleep(delayMs);
     }
 
-    return {
-      messageId: data.id ? `<${data.id}@resend.dev>` : undefined,
-      provider: "resend"
-    };
+    throw new Error("Resend API error: Exhausted send retries");
   }
 
   private async sendViaBrevo(payload: SendMailPayload, apiKey: string): Promise<SendMailResult> {
     const { fromAddress, fromName } = this.getFromIdentity();
+    const brevoFromAddress = this.config.get<string>("BREVO_FROM_ADDRESS")?.trim() || fromAddress;
+    const replyTo =
+      payload.replyTo?.trim() ||
+      (brevoFromAddress.toLowerCase() !== fromAddress.toLowerCase() ? fromAddress : undefined);
     const to = parseRecipients(payload.to).map(toBrevoContact);
     const cc = parseRecipients(payload.cc).map(toBrevoContact);
     const headers: Record<string, string> = {};
@@ -117,9 +163,10 @@ export class MailTransportService {
         Accept: "application/json"
       },
       body: JSON.stringify({
-        sender: { name: fromName, email: fromAddress },
+        sender: { name: fromName, email: brevoFromAddress },
         to,
         ...(cc.length ? { cc } : {}),
+        ...(replyTo ? { replyTo: toBrevoContact(replyTo) } : {}),
         subject: payload.subject,
         ...(payload.html ? { htmlContent: payload.html } : {}),
         ...(payload.text ? { textContent: payload.text } : {}),
@@ -173,6 +220,7 @@ export class MailTransportService {
         from: `"${fromName}" <${fromAddress}>`,
         to: payload.to,
         cc: payload.cc || undefined,
+        replyTo: payload.replyTo || undefined,
         subject: payload.subject,
         text: payload.text,
         html: payload.html,
@@ -223,4 +271,18 @@ function toBrevoContact(entry: string): { email: string; name?: string } {
     return name ? { email, name } : { email };
   }
   return { email: entry };
+}
+
+function retryDelayMs(statusCode: number | null, retryAfterHeader: string | undefined, attempt: number): number {
+  if (statusCode === 429 && retryAfterHeader) {
+    const seconds = Number(retryAfterHeader);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(seconds * 1000, 10_000);
+    }
+  }
+  return Math.min(500 * 2 ** attempt, 5_000);
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

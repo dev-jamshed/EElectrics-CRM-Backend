@@ -28,6 +28,7 @@
     "nanoid": "^5.0.7",
     "nodemailer": "^9.0.3",
     "reflect-metadata": "^0.2.2",
+    "resend": "^6.49.0",
     "rxjs": "^7.8.1",
     "stripe": "^22.3.0",
     "zod": "^3.23.8"
