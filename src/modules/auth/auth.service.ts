@@ -227,12 +227,16 @@ export class AuthService {
     return { id, deleted: users.some((user) => user.id === id) };
   }
 
+  private get dataDir() {
+    return this.config.get<string>("CRM_DATA_DIR")?.trim() || join(process.cwd(), "data");
+  }
+
   private get usersPath() {
-    return join(process.cwd(), "data", "auth-users.json");
+    return join(this.dataDir, "auth-users.json");
   }
 
   private get settingsPath() {
-    return join(process.cwd(), "data", "app-settings.json");
+    return join(this.dataDir, "app-settings.json");
   }
 
   private readSettings(): AppSettingsRecord {

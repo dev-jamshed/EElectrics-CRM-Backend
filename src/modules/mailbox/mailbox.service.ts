@@ -675,10 +675,12 @@ export class MailboxService implements OnModuleInit, OnModuleDestroy {
   }
 
   private createImapClient(options?: { maxIdleTime?: number }) {
+    const tlsServername = this.config.get<string>("MAIL_TLS_SERVERNAME")?.trim();
     return new ImapFlow({
       host: this.config.get<string>("IMAP_HOST") ?? this.config.get<string>("MAIL_HOST") ?? "mail.eelectrics.co.uk",
       port: Number(this.config.get<string>("IMAP_PORT") ?? 993),
       secure: (this.config.get<string>("IMAP_SECURE") ?? "true") !== "false",
+      ...(tlsServername ? { tls: { servername: tlsServername } } : {}),
       logger: false,
       maxIdleTime: options?.maxIdleTime,
       auth: {

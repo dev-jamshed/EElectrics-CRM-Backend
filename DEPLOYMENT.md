@@ -1,33 +1,36 @@
 # Backend Deployment Guide (Hostinger & Cloud Hosts)
 
-This guide covers deploying **E Electrics CRM Backend** (`e_electrics_backend`) cleanly to **Hostinger Web Hosting (Node.js Web App)**, **Hostinger VPS**, or **Render**.
+This guide covers deploying **E Electrics CRM Backend** (`EElectrics-CRM-Backend`) cleanly to **Hostinger Web Hosting (Node.js Web App / LiteSpeed Passenger)**, **Hostinger VPS**, or **Render**.
 
 ---
 
-## Option 1: Hostinger Web Hosting (Managed Node.js Web App — Recommended Subdomain)
+## Option 1: Hostinger Web Hosting (`crmbackend.eelectrics.co.uk`)
 
-Host the backend alongside your frontend on the same Hostinger account using a dedicated free subdomain (e.g., `api.yourdomain.com`):
+Host the backend alongside your frontend on the same Hostinger account using a dedicated free subdomain (`https://crmbackend.eelectrics.co.uk`):
 
-### 1. Create the Node.js Web App in hPanel
+### 1. Create the Node.js Web App in hPanel (Recommended for Git Auto-Build)
 1. Go to **Hostinger hPanel → Websites → Add Website → Web App (Node.js)**.
-2. Assign your backend subdomain: **`api.yourdomain.com`**.
-3. Connect GitHub repository **`FarhanAliSamo/e_electrics_backend`** (`main` branch).
+2. Assign your backend subdomain: **`crmbackend.eelectrics.co.uk`**.
+3. Connect GitHub repository **`dev-jamshed/EElectrics-CRM-Backend`** (`master` branch).
 4. Configure build & startup:
    - **Node.js Version:** `20` or `22` LTS
    - **Build Command:** `npm run build` *(executes `prisma generate && nest build`)*
    - **Start Command:** `npm run start` *(executes `node dist/src/main.js`)*
 
+*(If using LiteSpeed Passenger `.htaccess` directly inside a subdomain directory with `PassengerAppType node`, set `PassengerStartupFile dist/src/main.js`, build with `npm run build`, and trigger restarts via `touch tmp/restart.txt`.)*
+
 > **Note:** Leave `NODE_ENV` unset during `npm install` (or ensure devDependencies install before build) so `prisma` and `@nestjs/cli` are available for `npm run build`.
 
-### 2. Configure Environment Variables in hPanel
+### 2. Configure Environment Variables
 
-Add the following variables in your Hostinger Web App settings:
+Add the following variables in your Hostinger Web App settings (or `.env` outside public access):
 
 ```env
-DATABASE_URL="file:./dev.db"
-WEB_ORIGIN="https://crm.yourdomain.com"
-PUBLIC_APP_URL="https://crm.yourdomain.com"
-PUBLIC_API_URL="https://api.yourdomain.com/api"
+DATABASE_URL="file:/home/YOUR_USER/crm-data/dev.db"
+CRM_DATA_DIR="/home/YOUR_USER/crm-data"
+WEB_ORIGIN="https://newcrm.eelectrics.co.uk"
+PUBLIC_APP_URL="https://newcrm.eelectrics.co.uk"
+PUBLIC_API_URL="https://crmbackend.eelectrics.co.uk/api"
 
 ADMIN_EMAIL="admin@eelectrics.co.uk"
 ADMIN_PASSWORD="your-strong-admin-password"
@@ -69,7 +72,7 @@ WOOSMAP_REFERER="https://crm.eelectrics.co.uk/" # Must match allowed domain on y
 If running on an Ubuntu Hostinger VPS:
 
 ```bash
-git clone https://github.com/FarhanAliSamo/e_electrics_backend.git /var/www/e-electrics-api
+git clone https://github.com/dev-jamshed/EElectrics-CRM-Backend.git /var/www/e-electrics-api
 cd /var/www/e-electrics-api
 cp .env.example .env
 # Edit .env with nano .env
@@ -96,18 +99,18 @@ If deploying on **Render Free Tier**:
 
 ## Post-Deploy Verification
 
-Run these checks once `https://api.yourdomain.com` is live:
+Run these checks once `https://crmbackend.eelectrics.co.uk` is live:
 
 ```bash
 # 1. Verify authentication
-curl -s -X POST "https://api.yourdomain.com/api/auth/login" \
+curl -s -X POST "https://crmbackend.eelectrics.co.uk/api/auth/login" \
   -H "Content-Type: application/json" \
   -d '{"email":"admin@eelectrics.co.uk","password":"YOUR_PASSWORD"}'
 
 # 2. Verify Woosmap Post Code lookup
-curl -s "https://api.yourdomain.com/api/addresses/search?q=RM15%205DS"
+curl -s "https://crmbackend.eelectrics.co.uk/api/addresses/search?q=RM15%205DS"
 
 # 3. Verify IMAP mailbox sync
 curl -s -X POST -H "Authorization: Bearer YOUR_AUTH_TOKEN" \
-  "https://api.yourdomain.com/api/mailbox/sync"
+  "https://crmbackend.eelectrics.co.uk/api/mailbox/sync"
 ```

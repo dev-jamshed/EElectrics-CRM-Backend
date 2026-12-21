@@ -205,10 +205,12 @@ export class MailTransportService {
     }
 
     const { fromAddress, fromName } = this.getFromIdentity();
+    const tlsServername = this.config.get<string>("MAIL_TLS_SERVERNAME")?.trim();
     const transporter = nodemailer.createTransport({
       host,
       port,
       secure: this.isSecureMail(port),
+      ...(tlsServername ? { tls: { servername: tlsServername } } : {}),
       auth: { user, pass },
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
