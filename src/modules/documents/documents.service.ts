@@ -3,7 +3,7 @@ import { randomBytes } from "crypto";
 import Stripe = require("stripe");
 import { CountersService } from "./../../common/counters.service";
 import { PrismaService } from "../../common/prisma.service";
-import { CloneDocumentDto, CreateDocumentDto, DocumentStatusValue, DocumentTypeValue, LineItemDto, RecordPaymentDto, UpdateDocumentDto } from "./dto";
+import { CloneDocumentDto, BulkUpdateDocumentsDto, CreateDocumentDto, DocumentStatusValue, DocumentTypeValue, LineItemDto, RecordPaymentDto, UpdateDocumentDto } from "./dto";
 import { DocumentMailService } from "./document-mail.service";
 
 @Injectable()
@@ -258,6 +258,107 @@ export class DocumentsService {
     ]);
 
     return { id, deleted: true };
+  }
+
+  async bulkRemove(rawIds: string[]) {
+    const ids = Array.from(new Set(rawIds.map((id) => id.trim()).filter(Boolean)));
+    if (!ids.length) throw new BadRequestException("No document IDs provided");
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.lineItem.deleteMany({ where: { documentId: { in: ids } } });
+      await tx.attachment.deleteMany({ where: { documentId: { in: ids } } });
+      await tx.paymentRecord.deleteMany({ where: { documentId: { in: ids } } });
+      await tx.emailThread.updateMany({ where: { documentId: { in: ids } }, data: { documentId: null } });
+      await tx.document.updateMany({ where: { parentDocumentId: { in: ids } }, data: { parentDocumentId: null } });
+      return tx.document.deleteMany({ where: { id: { in: ids } } });
+    });
+
+    return { deletedCount: result.count, ids };
+  }
+
+  async bulkUpdate(dto: BulkUpdateDocumentsDto) {
+    const ids = Array.from(new Set(dto.ids.map((id) => id.trim()).filter(Boolean)));
+    if (!ids.length) throw new BadRequestException("No document IDs provided");
+
+    const hasUpdates =
+      dto.status !== undefined ||
+      dto.paymentStatus !== undefined ||
+      dto.bookingConfirmed !== undefined ||
+      dto.issueDate !== undefined ||
+      dto.dueDate !== undefined ||
+      dto.bookingDate !== undefined ||
+      dto.emailNote !== undefined;
+
+    if (!hasUpdates) {
+      throw new BadRequestException("Specify at least one field to update");
+    }
+
+    const docs = await this.prisma.document.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, type: true, total: true, price: true, paidAmount: true, confirmedAt: true }
+    });
+    if (!docs.length) throw new NotFoundException("No matching records found");
+
+    const parseDate = (value?: string) => {
+      if (value === undefined) return undefined;
+      if (!value.trim()) return null;
+      const parsed = new Date(value);
+      if (Number.isNaN(parsed.getTime())) throw new BadRequestException(`Invalid date: ${value}`);
+      return parsed;
+    };
+
+    const nextIssueDate = parseDate(dto.issueDate);
+    const nextDueDate = parseDate(dto.dueDate);
+    const nextBookingDate = parseDate(dto.bookingDate);
+    const now = new Date();
+
+    await this.prisma.$transaction(
+      docs.map((doc) => {
+        const docTotal = Number(doc.total ?? doc.price ?? 0);
+        const data: Record<string, unknown> = {};
+
+        if (dto.status !== undefined) {
+          data.status = dto.status;
+          if (dto.status === "PAID" && doc.type !== "BOOKING" && dto.paymentStatus === undefined) {
+            data.paymentStatus = "PAID";
+            data.paidAmount = docTotal;
+            data.partialPaymentAmount = null;
+            data.paidAt = now;
+          }
+          if (dto.status === "CONFIRMED" && dto.bookingConfirmed === undefined) {
+            data.bookingConfirmed = true;
+            data.confirmedAt = doc.confirmedAt ?? now;
+          }
+        }
+
+        if (dto.paymentStatus !== undefined) {
+          data.paymentStatus = dto.paymentStatus;
+          if (dto.paymentStatus === "PAID") {
+            data.paidAmount = docTotal;
+            data.partialPaymentAmount = null;
+            data.paidAt = now;
+            if (dto.status === undefined && doc.type === "INVOICE") data.status = "PAID";
+          } else if (dto.paymentStatus === "NOT_PAID") {
+            data.paidAmount = 0;
+            data.paidAt = null;
+          }
+        }
+
+        if (dto.bookingConfirmed !== undefined) {
+          data.bookingConfirmed = dto.bookingConfirmed;
+          data.confirmedAt = dto.bookingConfirmed ? (doc.confirmedAt ?? now) : null;
+        }
+
+        if (nextIssueDate !== undefined) data.issueDate = nextIssueDate;
+        if (nextDueDate !== undefined) data.dueDate = nextDueDate;
+        if (nextBookingDate !== undefined) data.bookingDate = nextBookingDate;
+        if (dto.emailNote !== undefined) data.emailNote = dto.emailNote;
+
+        return this.prisma.document.update({ where: { id: doc.id }, data });
+      })
+    );
+
+    return { updatedCount: docs.length, ids: docs.map((d) => d.id) };
   }
 
   async publicBooking(token: string) {

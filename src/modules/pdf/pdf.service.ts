@@ -3,6 +3,8 @@ import { PrismaService } from "../../common/prisma.service";
 
 const LOGO_URL = "https://res.cloudinary.com/djneoqoqk/image/upload/v1734727264/email_logo_aqoox6.png";
 const ARROW_URL = "https://res.cloudinary.com/djneoqoqk/image/upload/v1706693281/icons8-down-right-64_jbnhgq.png";
+const PAID_TICK_URL = "https://res.cloudinary.com/djneoqoqk/image/upload/v1708622778/5aa78e207603fc558cffbf19_igqea8.png";
+const PAID_STAMP_URL = "https://res.cloudinary.com/djneoqoqk/image/upload/v1711015019/paid_logo_50_opacity_lvgrkm.png";
 type PdfRenderMode = "preview" | "view" | "download";
 
 @Injectable()
@@ -21,19 +23,27 @@ export class PdfService {
     });
     if (!document) throw new NotFoundException("Document not found");
 
-    return renderOldCrmPdf(document, mode);
+    return renderReferenceCrmPdf(document, mode);
   }
 }
 
-function renderOldCrmPdf(document: any, mode: PdfRenderMode) {
-  return document.type === "BOOKING" ? renderOldBookingTemplate(document, mode) : renderOldInvoiceQuotationTemplate(document, mode);
+function renderReferenceCrmPdf(document: any, mode: PdfRenderMode) {
+  return document.type === "BOOKING"
+    ? renderReferenceBookingPdf(document, mode)
+    : renderReferenceInvoiceQuotationPdf(document, mode);
 }
 
-function renderOldInvoiceQuotationTemplate(document: any, mode: PdfRenderMode) {
-  const type = String(document.type ?? "").toUpperCase();
+function renderReferenceInvoiceQuotationPdf(document: any, mode: PdfRenderMode) {
+  const type = String(document.type ?? "INVOICE").toUpperCase();
   const title = type === "QUOTATION" ? "Quotation" : "Invoice";
   const clientName = [document.client?.firstName, document.client?.lastName].filter(Boolean).join(" ");
-  const body = richText(document.description || document.emailBody || "");
+  const validItems: any[] = Array.isArray(document.lineItems)
+    ? document.lineItems.filter((item: any) => item?.title || item?.description || Number(item?.unitPrice || 0))
+    : [];
+  const rawDescription = stripRedundantItemList(document.description || document.emailBody || "", validItems);
+  const bodyHtml = richText(rawDescription);
+  const itemBulletsHtml = renderReferenceItemList(validItems);
+  const combinedDescription = [itemBulletsHtml, bodyHtml].filter(Boolean).join("") || "-";
   const notes = richText(document.emailNote || "");
   const pdfNotes = richText(document.pdfNotes || "");
   const total = amount(document.price ?? document.total);
@@ -42,93 +52,70 @@ function renderOldInvoiceQuotationTemplate(document: any, mode: PdfRenderMode) {
   const partialPaymentAmount = document.partialPaymentAmount !== null && document.partialPaymentAmount !== undefined
     ? Number(document.partialPaymentAmount)
     : 0;
-  const isPartialCharge = partialPaymentAmount > 0 && partialPaymentAmount < remainingAmount;
+  const isPaid = type === "INVOICE" && (document.paymentStatus === "PAID" || (paidAmount >= total && total > 0));
+  const isPartialCharge = !isPaid && partialPaymentAmount > 0 && partialPaymentAmount < remainingAmount;
   const chargeAmount = isPartialCharge ? partialPaymentAmount : remainingAmount;
   const remainingAfterCharge = Math.max(0, remainingAmount - chargeAmount);
-  const includeFooter = renderIncludeFooter(document, total);
-  const paymentSection = renderPaymentMethodSection(document, type);
-  const lineItemRows = renderPdfLineItems(document.lineItems);
+  const includeLabel = includeTotalLabel(parseInclude(document.includeOptions));
+  const isPreview = mode === "preview";
+  const clientAddress = document.addressLine || document.selectedAddress || "-";
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(title)} ${escapeHtml(document.documentNo || "")} | E Electrics Limited</title>
   <style>
-    #doc-target {
-      font-family: sans-serif;
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: ${isPreview ? "12px" : "0"};
+      font-family: 'Helvetica Neue', 'Helvetica', Helvetica, Arial, sans-serif;
+      color: #000000;
+      background: ${isPreview ? "#ffffff" : "#ffffff"};
+      line-height: 1.55;
       -webkit-font-smoothing: antialiased;
-      color: #000;
-      line-height: 1.6em;
+    }
+    ${isPreview ? "" : referencePreloaderStyles()}
+    #doc-target {
+      font-family: 'Helvetica Neue', 'Helvetica', Helvetica, Arial, sans-serif;
+      color: #000000;
+      line-height: 1.55;
       margin: 0 auto;
     }
     #outer {
-      margin-bottom: 10px;
-      width: 747px;
-      margin-left: auto;
-      margin-right: auto;
-      background: #fff;
+      width: ${isPreview ? "100%" : "747px"};
+      max-width: 747px;
+      margin: 0 auto 10px;
+      background: #ffffff;
     }
-    body {
-      padding: 0px;
-      margin: 0px;
-      font-family: 'Helvetica Neue', 'Helvetica', Helvetica, Arial, sans-serif;
-      color: black;
-      background: #E8E8E8;
-    }
-    .main-container{
-      padding: 0px 20px;
-    }
-    .top-orange-line{
-      padding: 8px 0px;
-      border-top: 3px solid #DD2D3E;
-    }
-    .header{
-      display: flex;
-    }
-    .header .col-1{
-      width: 55%;
-    }
-    .header-col-1-details p,.header-col-2-details p{
+    .main-container { padding: ${isPreview ? "8px 16px 20px" : "0px 20px"}; }
+    .top-orange-line { padding: 8px 0px; border-top: 3px solid #DD2D3E; }
+    .logo img { display: block; width: 100%; max-width: 180px; padding-bottom: 10px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; }
+    .header .col-1 { width: 54%; }
+    .header .col-2 { width: 46%; }
+    .header-col-1-details p, .header-col-2-details p {
       font-size: 13px;
       margin: 0px;
       padding: 0px;
-      line-height: 16.5px;
+      line-height: 17px;
       font-family: 'Helvetica Neue', 'Helvetica', Helvetica, Arial, sans-serif;
     }
-    .user-detail {
-      display: flex;
-      justify-content: space-between;
-    }
-    .u-1{
-      width: 71px;
-    }
-    .u-2{
-      text-align: right !important;
-      flex: 1;
-      overflow-wrap: anywhere;
-    }
-    .header .col-2{
-      width: 45%;
-    }
-    .logo img{
-      display: block;
-      width: 100%;
-      max-width: 180px;
-      padding-bottom: 10px;
-    }
-    .mail-heading p{
+    .user-detail { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 2px; }
+    .u-1 { min-width: 82px; color: #333; }
+    .u-2 { text-align: right; overflow-wrap: anywhere; }
+    .mail-heading p {
       border-bottom: 3px solid #DD2D3E;
       font-size: 20px;
       font-weight: bold;
-      padding-bottom: 0px;
-      margin: 16px 0px 13px;
+      padding-bottom: 4px;
+      margin: 14px 0px 18px;
+      ${isPaid ? "color: green;" : ""}
     }
-    .description-container{
-      margin: 10px 0px;
-      line-height: 17.5px;
-    }
-    .description-header,.final-price-footer{
+    .description-container { margin: 10px 0px; line-height: 17.5px; }
+    .description-header, .final-price-footer {
       background-color: #DD2D3E;
       font-weight: bold;
       font-size: 13px;
@@ -136,231 +123,170 @@ function renderOldInvoiceQuotationTemplate(document: any, mode: PdfRenderMode) {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0px 20px;
+      padding: 9px 20px;
     }
-    .description-header p,.final-price-footer p,.discount-price-footer p{
-      margin: 0px;
-      padding: 10px 0px;
-    }
-    .description-body{
-      background-color:PapayaWhip;
-    }
-    .job-description-div,.description-div,.discount-price-footer{
+    .description-header p, .final-price-footer p { margin: 0px; }
+    .description-body { background-color: PapayaWhip; }
+    .job-description-div, .description-div, .discount-price-footer {
       padding: 0px 20px;
       font-size: 13px;
     }
-    .discount-price-footer{
+    .job-description-div {
+      border-bottom: 1px solid #DD2D3E;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .job-description-div p { padding: 10px 0px; margin: 0px; font-weight: 600; }
+    .description-div {
+      border-bottom: 2px solid #DD2D3E;
+      padding-top: 8px;
+      padding-bottom: 10px;
+      overflow-wrap: anywhere;
+    }
+    .description-body ul, .description-body ol { padding-left: 22px; margin: 6px 0px; }
+    .discount-price-footer {
       display: flex;
       align-items: center;
       justify-content: space-between;
       font-weight: bold;
-    }
-    .job-description-div{
-      border-bottom: 1px solid #DD2D3E ;
-      display: flex;
-      align-items: center;
-    }
-    .job-description-div p{
-      padding: 10px 0px;
-      margin: 0px;
-    }
-    .description-div{
       border-bottom: 2px solid #DD2D3E;
-      min-height: 95px;
-      overflow-wrap: anywhere;
+      padding-top: 8px;
+      padding-bottom: 8px;
     }
-    .description-body ul,.description-body ol{
-      padding-left: 25px;
-    }
-    .note-container{
-      line-height: 17.5px;
-    }
-    .note-container p{
+    .discount-price-footer p { margin: 0px; }
+    .sub-balance-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 20px;
       font-size: 13px;
-      margin: 5px 0px;
+      font-weight: bold;
+      border-bottom: 1px solid #eee;
     }
-    .note,.payment-container p{
-      margin: 5px 0px;
-      padding:5px 0px !important;
+    .sub-balance-row.paid { background: #f0fdf4; color: #16a34a; }
+    .sub-balance-row.partial { background: #fff7ed; color: #c2410c; }
+    .paid-stamp-row { text-align: right; padding-top: 10px; }
+    .paid-stamp-row img { width: 185px; max-width: 100%; }
+    .note-container { line-height: 17.5px; margin-top: 12px; }
+    .note-container p, .note-container div { font-size: 13px; margin: 5px 0px; overflow-wrap: anywhere; }
+    .note, .payment-heading {
+      margin: 8px 0px 6px;
+      padding: 5px 0px !important;
       font-size: 15px !important;
       font-weight: bold;
       border-bottom: 2px solid #DD2D3E;
     }
-    .payment-container ul{
-      margin:5px 0px ;
-      list-style:none;
-      padding-left: 0px;
-      line-height: 17.5px;
-      font-size: 13px !important;
-    }
-    .payment-section{
-      margin-top: 12px;
-      font-family: 'Helvetica Neue', 'Helvetica', Helvetica, Arial, sans-serif;
-    }
-    .payment-heading{
-      display: inline-block;
-      font-size: 12.5px;
-      font-weight: bold;
-      padding-bottom: 3px;
-      margin-bottom: 0px;
-      border-bottom: 1.5px solid #DD2D3E;
-    }
-    .bank-card{
+    .payment-box {
+      margin-top: 14px;
       background-color: #fff8f8;
       border: 1px solid #DD2D3E;
       border-radius: 10px;
-      padding: 30px;
-      max-width: 600px;
-      margin: 20px auto 15px;
-      box-shadow: 0 2px 8px rgba(221, 45, 62, 0.1);
+      padding: 18px 22px;
     }
-    .bank-title{
-      font-size: 18px;
-      font-weight: bold;
-      color: #DD2D3E;
-      margin: 0px 0px 20px;
-      text-transform: uppercase;
-      letter-spacing: 1px;
-      text-align: center;
-    }
-    .bank-list{
-      list-style-type: none;
+    .payment-box-title {
       font-size: 15px;
-      padding-left: 0px;
-      margin: 0px;
-      text-align: left;
-      line-height: 2;
-    }
-    .bank-list li{
-      padding: 10px 15px;
-      border-bottom: 1px solid #eee;
-      background-color: #fff;
-    }
-    .bank-list li:nth-child(3),.bank-list li:nth-child(4){
-      background-color: #f9f9f9;
-    }
-    .bank-list li:last-child{
-      border-bottom: 0;
-    }
-    .bank-list strong{
-      color: #DD2D3E;
-      font-size: 14px;
-    }
-    .bank-list span{
-      float: right;
-      font-weight: 600;
-    }
-    .bank-list .highlight{
       font-weight: bold;
-      font-size: 17px;
       color: #DD2D3E;
-    }
-    .stripe-small{
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin: 0 0 10px;
       text-align: center;
-      padding: 5px;
-      font-size: 9px;
-      color: #999;
-      margin: 5px 0px;
     }
-    .stripe-small a{
-      color: #999;
-      font-size: 9px;
-    }
-    .payment-grid{
-      width: 100%;
-      margin-top: 8px;
-    }
-    .payment-td{
-      width: 40%;
-      vertical-align: top;
-    }
-    .payment-ul{
-      list-style-type: none;
+    .payment-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
       font-size: 13px;
-      padding-left: 0px;
-      padding-top: 0px;
-      margin-top: 0px;
-      line-height: 17.5px;
     }
-    .stripe-td{
-      width: 60%;
+    .payment-list li {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 10px;
+      border-bottom: 1px solid #eee;
+      background: #fff;
+    }
+    .payment-list li strong { color: #DD2D3E; }
+    .payment-ref {
+      font-size: 11px;
+      color: #666;
+      margin: 10px 0 0;
+      font-style: italic;
       text-align: center;
-      padding: 0px 20px;
-      vertical-align: top;
     }
-    .pay-now{
+    .doc-footer {
+      margin-top: 18px;
+      padding: 12px 18px;
       background-color: #DD2D3E;
       color: white;
-      text-decoration: none;
-      padding: 4px 13px;
-      margin: 0px 0px 40px;
-      display: inline-block;
-      border-radius: 5px;
+      text-align: center;
       font-size: 12.5px;
+      font-weight: bold;
     }
-    @page {
-      size: 850px 900px;
-      margin: 0 !important;
-      padding: 0 !important
-    }
+    .doc-footer a { color: white; }
+    @page { size: A4 portrait; margin: 0 !important; padding: 0 !important; }
     @media print {
-      body { background: #fff; }
-      #outer { margin: 0 auto; }
+      body { padding: 0; background: #ffffff; }
+      #outer { width: 100%; max-width: 100%; }
+      .preloader { display: none !important; }
     }
-    @media only screen and (max-width: 820px) {
-      #outer { width: 100%; }
-      .payment-td,.stripe-td{
-        width: 100%;
-        display: block;
-      }
-      .stripe-td{
-        text-align: left;
-        padding: 10px 0px 0px;
-      }
+    @media only screen and (max-width: 600px) {
+      .main-container { padding: 6px 8px 14px; }
+      .header { flex-direction: column; gap: 12px; }
+      .header .col-1, .header .col-2 { width: 100%; }
+      .u-2 { text-align: right; }
     }
   </style>
 </head>
-<body${mode === "preview" ? "" : ' onload="generatePdf()"'}>
-  <div id="outer">
-    <div id="doc-target">
-      <div id="lipsum">
+<body${isPreview ? "" : ' onload="generatePdf()"'}>
+  ${isPreview ? "" : referencePreloaderMarkup()}
+  <div id="container">
+    <div id="outer">
+      <div id="doc-target">
         <div class="main-container">
           <div class="top-orange-line"></div>
           <div class="logo">
-            <img src="${LOGO_URL}" title="logo" alt="Company logo" />
+            <img src="${LOGO_URL}" crossorigin="anonymous" title="logo" alt="Company logo" />
           </div>
           <div class="header">
             <div class="col-1">
               <div class="header-col-1-details">
                 <p style="font-weight: bold;">E Electrics | E Electrics Limited</p>
                 <p style="font-weight: bold;">Head Office: Dent Close, Essex,RM15 5DS</p>
-                <p>Registration No: 12418331 </p>
-                <p>NAPIT Member No: 65513 </p>
-                <p>info@eelectrics.co.uk | 0800 999 1452 </p>
+                <p>Registration No: 12418331</p>
+                <p>NAPIT Member No: 65513</p>
+                <p>info@eelectrics.co.uk | 0800 999 1452</p>
               </div>
             </div>
             <div class="col-2">
               <div class="header-col-2-details">
                 ${detailRow(`${title} :`, document.documentNo || "-")}
                 ${detailRow("Date :", formatDate(document.issueDate))}
+                ${document.cc ? detailRow("Ref / PO :", document.cc) : ""}
                 ${detailRow("FAO :", clientName || "-")}
-                ${detailRow("Address :", document.addressLine || document.selectedAddress || "-")}
+                ${detailRow("Address :", clientAddress)}
                 ${document.extraAddress ? detailRow("Address 2 :", document.extraAddress) : ""}
+                ${document.postalCode ? detailRow("Post Code :", document.postalCode) : ""}
                 ${
-                  document.hasOccupier && (document.occupierFirstName || document.occupierAddressLine)
-                    ? `
-                ${detailRow("Site / Occupier :", [document.occupierFirstName, document.occupierLastName].filter(Boolean).join(" ") || "-")}
-                ${detailRow("Site Address :", document.occupierAddressLine || document.occupierPostalCode || "-")}
-                ${document.occupierExtraAddress ? detailRow("Site Address 2 :", document.occupierExtraAddress) : ""}
-                    `
+                  document.hasOccupier && (document.occupierFirstName || document.occupierAddressLine || document.occupierPostalCode)
+                    ? `${detailRow("Occupier :", [document.occupierFirstName, document.occupierLastName].filter(Boolean).join(" ") || "-")}
+                       ${detailRow("Site Addr :", document.occupierAddressLine || "-")}
+                       ${document.occupierExtraAddress ? detailRow("Site Addr 2 :", document.occupierExtraAddress) : ""}
+                       ${document.occupierPostalCode ? detailRow("Site Post :", document.occupierPostalCode) : ""}`
                     : ""
                 }
               </div>
             </div>
           </div>
+
           <div class="mail-heading">
-            <p>${title}</p>
+            ${
+              isPaid
+                ? `<p>Invoice Paid <img src="${PAID_TICK_URL}" crossorigin="anonymous" width="18" style="vertical-align:middle;padding-left:4px;" alt="" /></p>`
+                : `<p>${escapeHtml(title)}</p>`
+            }
           </div>
+
           <div class="description-container">
             <div class="description-header">
               <p>Description</p>
@@ -368,232 +294,260 @@ function renderOldInvoiceQuotationTemplate(document: any, mode: PdfRenderMode) {
             </div>
             <div class="description-body">
               <div class="job-description-div">
-                <img width="20px" style="padding-right: 5px;" src="${ARROW_URL}" alt="">
-                <p>${escapeHtml(document.jobTitle || "")}</p>
+                <img width="20" src="${ARROW_URL}" crossorigin="anonymous" alt="" />
+                <p>${escapeHtml(document.jobTitle || "-")}</p>
               </div>
-              ${body ? `<div class="description-div">${body}</div>` : ""}
-              ${lineItemRows || (!body ? `<div class="description-div">-</div>` : "")}
+              <div class="description-div">${combinedDescription}</div>
             </div>
             <div class="description-footer">
-              ${includeFooter}
+              ${
+                includeLabel
+                  ? `<div class="discount-price-footer">
+                      <p>${escapeHtml(includeLabel)}</p>
+                      <p>${formatPounds(total)}</p>
+                    </div>`
+                  : ""
+              }
               <div class="final-price-footer">
-                <p>Total Amount</p>
+                <p>${isPaid ? "Total Paid" : "Total to be Paid"}</p>
                 <p>${formatPounds(total)}</p>
               </div>
-              ${paidAmount > 0 ? `
-              <div class="discount-price-footer" style="color: #16a34a; font-weight: bold;">
-                <p>Paid to Date</p>
-                <p>- ${formatPounds(paidAmount)}</p>
-              </div>` : ""}
-              ${isPartialCharge ? `
-              <div class="discount-price-footer" style="color: #c2410c; font-weight: bold; background: #fff7ed; padding: 4px 8px; border-radius: 4px;">
-                <p>Payment Due Now (Partial)</p>
-                <p>${formatPounds(chargeAmount)}</p>
-              </div>
-              <div class="final-price-footer" style="background-color: #DD2D3E; color: #fff; margin-top: 5px;">
-                <p>Remaining Balance Due Later</p>
-                <p>${formatPounds(remainingAfterCharge)}</p>
-              </div>` : (paidAmount > 0 ? `
-              <div class="final-price-footer" style="background-color: #DD2D3E; color: #fff; margin-top: 5px;">
-                <p>Remaining Balance Due</p>
-                <p>${formatPounds(remainingAmount)}</p>
-              </div>` : "")}
+              ${
+                !isPaid && paidAmount > 0
+                  ? `<div class="sub-balance-row paid">
+                      <span>Total Paid to Date</span>
+                      <span>- ${formatPounds(paidAmount)}</span>
+                    </div>`
+                  : ""
+              }
+              ${
+                isPartialCharge
+                  ? `<div class="sub-balance-row partial">
+                      <span>Payment Requested Now (Partial Link)</span>
+                      <span>${formatPounds(chargeAmount)}</span>
+                    </div>
+                    <div class="final-price-footer">
+                      <p>Remaining Balance Due Later</p>
+                      <p>${formatPounds(remainingAfterCharge)}</p>
+                    </div>`
+                  : !isPaid && paidAmount > 0
+                    ? `<div class="final-price-footer">
+                        <p>Remaining Balance Due</p>
+                        <p>${formatPounds(remainingAmount)}</p>
+                      </div>`
+                    : ""
+              }
             </div>
           </div>
-          ${notes ? `<div class="note-container"><p class="note">Notes:</p><p>${notes}</p></div>` : ""}
-          ${pdfNotes ? `<div class="note-container"><p class="note">PDF Notes:</p><p>${pdfNotes}</p></div>` : ""}
-          ${paymentSection}
+
+          ${
+            isPaid
+              ? `<div class="paid-stamp-row"><img src="${PAID_STAMP_URL}" crossorigin="anonymous" alt="Paid" /></div>`
+              : ""
+          }
+
+          ${notes ? `<div class="note-container"><p class="note">Notes:</p><div>${notes}</div></div>` : ""}
+          ${pdfNotes ? `<div class="note-container"><p class="note">PDF Notes:</p><div>${pdfNotes}</div></div>` : ""}
+
+          ${
+            !isPaid
+              ? `<div>
+                  <p class="payment-heading">Payment Method</p>
+                  <div class="payment-box">
+                    <p class="payment-box-title">Preferred Payment Method - Bank Transfer</p>
+                    <ul class="payment-list">
+                      <li><strong>Bank Name:</strong> <span>Barclays Bank</span></li>
+                      <li><strong>Account Name:</strong> <span>E electrics limited</span></li>
+                      <li><strong>Account Number:</strong> <span>23929884</span></li>
+                      <li><strong>Sort Code:</strong> <span>20-25-19</span></li>
+                    </ul>
+                    <p class="payment-ref">Please use invoice number as reference</p>
+                  </div>
+                </div>`
+              : ""
+          }
+
+          <div class="doc-footer">
+            &copy; 2023 EElectrics. All rights reserved. For bookings and inquiries, contact us at <a href="mailto:info@eelectrics.co.uk">info@eelectrics.co.uk.</a>
+          </div>
         </div>
       </div>
     </div>
   </div>
-  ${pdfClientScripts(document, mode, 0.8)}
+  ${pdfClientScripts(document, mode, 0.78)}
 </body>
 </html>`;
 }
 
-function renderOldBookingTemplate(document: any, mode: PdfRenderMode) {
+function renderReferenceBookingPdf(document: any, mode: PdfRenderMode) {
   const clientName = [document.client?.firstName, document.client?.lastName].filter(Boolean).join(" ");
-  const greeting = richText(document.greeting || document.description || "");
+  const greeting = richText(document.greeting || "");
+  const description = richText(document.description || "");
   const notes = richText(document.emailNote || "");
   const pdfNotes = richText(document.pdfNotes || "");
+  const isPreview = mode === "preview";
+  const clientAddress = document.addressLine || document.selectedAddress || "-";
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Booking ${escapeHtml(document.documentNo || "")} | E Electrics Limited</title>
   <style>
-    .new-p{
-      margin: 0px;
-      padding: 0px;
-      font-size: 14px;
-    }
+    * { box-sizing: border-box; }
     body {
-      padding: 0px;
-      margin: 0px;
+      margin: 0;
+      padding: ${isPreview ? "12px" : "0"};
       font-family: 'Helvetica Neue', 'Helvetica', Helvetica, Arial, sans-serif;
-      text-align: center;
-      color: black;
-      background: #d3d3d321;
+      color: #000000;
+      background: #ffffff;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
     }
-    body a {
-      color: #06f;
+    ${isPreview ? "" : referencePreloaderStyles()}
+    #outer {
+      width: ${isPreview ? "100%" : "747px"};
+      max-width: 747px;
+      margin: 0 auto 10px;
+      background: #ffffff;
     }
-    .invoice-box {
-      background-color: white;
-      max-width: 850px;
-      margin: auto;
-      padding: 20px 0px;
-      padding-bottom: 0px;
-      font-size: 16px;
-      font-family: 'Helvetica Neue', 'Helvetica', Helvetica, Arial, sans-serif;
-      color: black;
+    .main-container { padding: ${isPreview ? "8px 16px 20px" : "0px 20px"}; }
+    .top-orange-line { padding: 8px 0px; border-top: 3px solid #DD2D3E; }
+    .logo img { display: block; width: 100%; max-width: 190px; padding-bottom: 10px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; }
+    .header .col-1 { width: 54%; }
+    .header .col-2 { width: 46%; }
+    .header-col-1-details p, .header-col-2-details p { font-size: 13px; margin: 0px; line-height: 17px; }
+    .user-detail { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 2px; }
+    .u-1 { min-width: 82px; color: #333; }
+    .u-2 { text-align: right; overflow-wrap: anywhere; }
+    .booking-heading { font-weight: bold; font-size: 20px; padding: 14px 0px 8px; text-align: center; border-bottom: 2px solid #DD2D3E; margin-bottom: 14px; }
+    .job-title-row { padding: 8px 14px; background: PapayaWhip; border-bottom: 1px solid #DD2D3E; font-weight: bold; font-size: 13.5px; }
+    .greeting-desc { padding: 14px; background: PapayaWhip; border-bottom: 2px solid #DD2D3E; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+    .note-container { margin-top: 14px; font-size: 13px; }
+    .note { margin: 8px 0px 6px; padding: 5px 0px; font-size: 15px; font-weight: bold; border-bottom: 2px solid #DD2D3E; }
+    .doc-footer { margin-top: 20px; padding: 14px 18px; background-color: #DD2D3E; color: white; text-align: center; font-size: 13px; font-weight: bold; }
+    .doc-footer a { color: white; }
+    @page { size: A4 portrait; margin: 0 !important; padding: 0 !important; }
+    @media print {
+      body { padding: 0; }
+      #outer { width: 100%; max-width: 100%; }
+      .preloader { display: none !important; }
     }
-    .invoice-box table {
-      width: 100%;
-      line-height: inherit;
-      text-align: left;
-      border-collapse: collapse;
-    }
-    .invoice-box table td {
-      vertical-align: top;
-    }
-    .invoice-box table tr td:nth-child(2) {
-      text-align: right;
-    }
-    .information_td{
-      font-size: 13px;
-      padding: 0px !important;
-    }
-    .text-align-right-td{
-      text-align: right;
-      overflow-wrap: anywhere;
-    }
-    .title_user{
-      width: 71px;
-    }
-    .colum_user{
-      width: 33%;
-    }
-    .logo{
-      width: 100%;
-      max-width: 200px
-    }
-    .greeting-desc{
-      padding:20px 30px;
-      font-size: 13px;
-      text-align: left;
-      overflow-wrap: anywhere;
-    }
-    .notes{
-      font-size: 16px !important;
-    }
-    .footer{
-      padding: 10px 20px;
-      background-color:#DD2D3E;
-      color: white;
-      font-size: 13px !important;
-    }
-    @media only screen and (max-width: 640px) {
-      .logo{
-        width: 100%;
-        max-width: 180px
-      }
-      .colum_user{
-        width: 45%;
-      }
-      .booking-heading{
-        font-size: 16px !important;
-      }
+    @media only screen and (max-width: 600px) {
+      .main-container { padding: 6px 8px 14px; }
+      .header { flex-direction: column; gap: 12px; }
+      .header .col-1, .header .col-2 { width: 100%; }
     }
   </style>
 </head>
-<body${mode === "preview" ? "" : ' onload="generatePdf()"'}>
-  <div class="color-container" style="background:#d3d3d321;width: 100%;height: 100%;padding: 50px 0px;">
-    <div id="doc-target" class="invoice-box">
-      <table>
-        <tr class="top">
-          <td style="padding: 20px 30px;padding-bottom: 0px;">
-            <table>
-              <tr>
-                <td colspan="2" style="padding:0px !important">
-                  <img class="logo" src="${LOGO_URL}" title="logo" alt="Company logo" />
-                </td>
-              </tr>
-              <tr class="logo-td">
-                <td style="padding-bottom: 5px;" class="logo-td">
-                  <p class="new-p"><strong>E Electrics | E Electrics Limited</strong></p>
-                  <p class="new-p"><strong>Head Office: </strong>Dent Close, Essex,RM15 5DS</p>
-                  <p class="new-p">Registration No: 12418331</p>
-                  <p class="new-p">NAPIT Member No: 65513</p>
-                  <p class="new-p">info@eelectrics.co.uk | 0800 999 1452 </p>
-                </td>
-                <td class="colum_user">
-                  <table>
-                    <tr>
-                      <td class="information_td title_user">Booking :</td>
-                      <td class="information_td text-align-right-td">${escapeHtml(document.documentNo || "-")}</td>
-                    </tr>
-                    <tr>
-                      <td class="information_td title_user">Date :</td>
-                      <td class="information_td text-align-right-td">${escapeHtml(formatDate(document.bookingDate))}</td>
-                    </tr>
-                    <tr>
-                      <td class="information_td title_user">FAO :</td>
-                      <td class="information_td text-align-right-td">${escapeHtml(clientName || "-")}</td>
-                    </tr>
-                    <tr>
-                      <td class="information_td title_user">Address :</td>
-                      <td class="information_td text-align-right-td">${escapeHtml(document.addressLine || document.selectedAddress || "-")}</td>
-                    </tr>
-                    ${
-                      document.extraAddress
-                        ? `<tr><td class="information_td title_user">Address 2 :</td><td class="information_td text-align-right-td">${escapeHtml(document.extraAddress)}</td></tr>`
-                        : ""
-                    }
-                    ${
-                      document.hasOccupier && (document.occupierFirstName || document.occupierAddressLine)
-                        ? `<tr><td class="information_td title_user">Site / Occupier :</td><td class="information_td text-align-right-td">${escapeHtml([document.occupierFirstName, document.occupierLastName].filter(Boolean).join(" ") || "-")}</td></tr>
-                           <tr><td class="information_td title_user">Site Address :</td><td class="information_td text-align-right-td">${escapeHtml(document.occupierAddressLine || document.occupierPostalCode || "-")}</td></tr>
-                           ${document.occupierExtraAddress ? `<tr><td class="information_td title_user">Site Address 2 :</td><td class="information_td text-align-right-td">${escapeHtml(document.occupierExtraAddress)}</td></tr>` : ""}`
-                        : ""
-                    }
-                  </table>
-                </td>
-              </tr>
-            </table>
-          </td>
-        </tr>
-        <tr>
-          <td class="booking-heading" style="font-weight: bold;font-size: 20px;padding: 5px 0px 5px 0px;text-align: center;">BOOKING</td>
-        </tr>
-        <tr>
-          <td class="greeting-desc">${greeting || "-"}</td>
-        </tr>
-        ${
-          notes
-            ? `<tr><td colspan="2" style="width: 100% !important;padding: 0px 30px; overflow-wrap:break-word !important;padding-top: 10px;padding-bottom: 10px;font-size: 13px;"><p class="notes" style=" margin-bottom: 0px; margin-top: 0px;padding-bottom: 5px;font-weight: bold;">Notes</p><table><tr><td class="display-block-sm" style="height: 1px;border-bottom:1.5px solid #DD2D3E;display: block !important;"></td></tr></table>${notes}</td></tr>`
-            : ""
-        }
-        ${
-          pdfNotes
-            ? `<tr><td colspan="2" style="width: 100% !important;padding: 0px 30px; overflow-wrap:break-word !important;padding-top: 10px;padding-bottom: 10px;font-size: 13px;"><p class="notes" style=" margin-bottom: 0px; margin-top: 0px;padding-bottom: 5px;font-weight: bold;">PDF Notes</p><table><tr><td class="display-block-sm" style="height: 1px;border-bottom:1.5px solid #DD2D3E;display: block !important;"></td></tr></table>${pdfNotes}</td></tr>`
-            : ""
-        }
-      </table>
-      <table>
-        <tr>
-          <td class="footer" style="text-align: center;margin-top: 20px;display: block;">
-            <p style="font-weight: bold;line-height: 18px;margin: 8px 0px; padding: 25px 0px;">© 2023 EElectrics. All rights reserved. For bookings and inquiries, contact us at <a href="mailto:info@eelectrics.co.uk" style="color: white;">info@eelectrics.co.uk</a> .</p>
-          </td>
-        </tr>
-      </table>
+<body${isPreview ? "" : ' onload="generatePdf()"'}>
+  ${isPreview ? "" : referencePreloaderMarkup()}
+  <div id="container">
+    <div id="outer">
+      <div id="doc-target">
+        <div class="main-container">
+          <div class="top-orange-line"></div>
+          <div class="logo">
+            <img src="${LOGO_URL}" crossorigin="anonymous" title="logo" alt="Company logo" />
+          </div>
+          <div class="header">
+            <div class="col-1">
+              <div class="header-col-1-details">
+                <p style="font-weight: bold;">E Electrics | E Electrics Limited</p>
+                <p style="font-weight: bold;">Head Office: Dent Close, Essex,RM15 5DS</p>
+                <p>Registration No: 12418331</p>
+                <p>NAPIT Member No: 65513</p>
+                <p>info@eelectrics.co.uk | 0800 999 1452</p>
+              </div>
+            </div>
+            <div class="col-2">
+              <div class="header-col-2-details">
+                ${detailRow("Booking :", document.documentNo || "-")}
+                ${detailRow("Date :", formatDate(document.bookingDate))}
+                ${detailRow("FAO :", clientName || "-")}
+                ${detailRow("Address :", clientAddress)}
+                ${document.extraAddress ? detailRow("Address 2 :", document.extraAddress) : ""}
+                ${document.postalCode ? detailRow("Post Code :", document.postalCode) : ""}
+                ${
+                  document.hasOccupier && (document.occupierFirstName || document.occupierAddressLine || document.occupierPostalCode)
+                    ? `${detailRow("Occupier :", [document.occupierFirstName, document.occupierLastName].filter(Boolean).join(" ") || "-")}
+                       ${detailRow("Site Addr :", document.occupierAddressLine || "-")}
+                       ${document.occupierExtraAddress ? detailRow("Site Addr 2 :", document.occupierExtraAddress) : ""}
+                       ${document.occupierPostalCode ? detailRow("Site Post :", document.occupierPostalCode) : ""}`
+                    : ""
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="booking-heading">BOOKING</div>
+          ${document.jobTitle ? `<div class="job-title-row">${escapeHtml(document.jobTitle)}</div>` : ""}
+          <div class="greeting-desc">${[greeting, description].filter(Boolean).join("<br /><br />") || "-"}</div>
+
+          ${notes ? `<div class="note-container"><p class="note">Notes</p><div>${notes}</div></div>` : ""}
+          ${pdfNotes ? `<div class="note-container"><p class="note">PDF Notes</p><div>${pdfNotes}</div></div>` : ""}
+
+          <div class="doc-footer">
+            &copy; 2023 EElectrics. All rights reserved. For bookings and inquiries, contact us at <a href="mailto:info@eelectrics.co.uk">info@eelectrics.co.uk</a> .
+          </div>
+        </div>
+      </div>
     </div>
   </div>
-  ${pdfClientScripts(document, mode, 0.7)}
+  ${pdfClientScripts(document, mode, 0.78)}
 </body>
 </html>`;
+}
+
+function referencePreloaderStyles() {
+  return `
+    .preloader {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background-color: #E8E8E8;
+      z-index: 9999;
+    }
+    .loader { scale: 3; height: 50px; width: 40px; }
+    .box { position: relative; opacity: 0; left: 10px; }
+    .side-left { position: absolute; background-color: #286cb5; width: 19px; height: 5px; transform: skew(0deg, -25deg); top: 14px; left: 10px; }
+    .side-right { position: absolute; background-color: #2f85e0; width: 19px; height: 5px; transform: skew(0deg, 25deg); top: 14px; left: -9px; }
+    .side-top { position: absolute; background-color: #5fa8f5; width: 20px; height: 20px; rotate: 45deg; transform: skew(-20deg, -20deg); }
+    .box-1 { animation: from-left 4s infinite; }
+    .box-2 { animation: from-right 4s infinite; animation-delay: 1s; }
+    .box-3 { animation: from-left 4s infinite; animation-delay: 2s; }
+    .box-4 { animation: from-right 4s infinite; animation-delay: 3s; }
+    @keyframes from-left {
+      0% { z-index: 20; opacity: 0; translate: -20px -6px; }
+      20% { z-index: 10; opacity: 1; translate: 0px 0px; }
+      40% { z-index: 9; translate: 0px 4px; }
+      60% { z-index: 8; translate: 0px 8px; }
+      80% { z-index: 7; opacity: 1; translate: 0px 12px; }
+      100% { z-index: 5; translate: 0px 30px; opacity: 0; }
+    }
+    @keyframes from-right {
+      0% { z-index: 20; opacity: 0; translate: 20px -6px; }
+      20% { z-index: 10; opacity: 1; translate: 0px 0px; }
+      40% { z-index: 9; translate: 0px 4px; }
+      60% { z-index: 8; translate: 0px 8px; }
+      80% { z-index: 7; opacity: 1; translate: 0px 12px; }
+      100% { z-index: 5; translate: 0px 30px; opacity: 0; }
+    }
+  `;
+}
+
+function referencePreloaderMarkup() {
+  return `<div class="preloader" id="pdf-preloader">
+    <div class="loader">
+      <div class="box box-1"><div class="side-left"></div><div class="side-right"></div><div class="side-top"></div></div>
+      <div class="box box-2"><div class="side-left"></div><div class="side-right"></div><div class="side-top"></div></div>
+      <div class="box box-3"><div class="side-left"></div><div class="side-right"></div><div class="side-top"></div></div>
+      <div class="box box-4"><div class="side-left"></div><div class="side-right"></div><div class="side-top"></div></div>
+    </div>
+  </div>`;
 }
 
 function pdfClientScripts(document: any, mode: PdfRenderMode, scale: number) {
@@ -603,7 +557,7 @@ function pdfClientScripts(document: any, mode: PdfRenderMode, scale: number) {
   const documentNo = String(document.documentNo || document.id || "document");
   const filename = `${type}-${documentNo}.pdf`.replace(/[^a-z0-9._-]+/gi, "-");
   const completion = mode === "download"
-    ? `pdf.save(${JSON.stringify(filename)}); window.setTimeout(function() { window.close(); }, 500);`
+    ? `pdf.save(${JSON.stringify(filename)}); var pre = document.getElementById('pdf-preloader'); if (pre) pre.style.display = 'none'; window.setTimeout(function() { window.close(); }, 600);`
     : "window.location.href = pdf.output('bloburl');";
 
   return `<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -612,7 +566,11 @@ function pdfClientScripts(document: any, mode: PdfRenderMode, scale: number) {
     window.jsPDF = window.jspdf && window.jspdf.jsPDF;
     function generatePdf() {
       var htmlElement = document.getElementById('doc-target');
-      if (!window.jsPDF || !htmlElement) return;
+      if (!window.jsPDF || !htmlElement) {
+        var pre = document.getElementById('pdf-preloader');
+        if (pre) pre.style.display = 'none';
+        return;
+      }
       var jsPdf = new window.jsPDF('p', 'pt', 'a4');
       jsPdf.html(htmlElement, {
         callback: function(pdf) {
@@ -621,7 +579,8 @@ function pdfClientScripts(document: any, mode: PdfRenderMode, scale: number) {
         margin: [20, 0, 20, 0],
         autoPaging: 'text',
         html2canvas: {
-          allowTaint: true,
+          useCORS: true,
+          allowTaint: false,
           dpi: 300,
           letterRendering: true,
           logging: false,
@@ -632,61 +591,32 @@ function pdfClientScripts(document: any, mode: PdfRenderMode, scale: number) {
   </script>`;
 }
 
-function renderIncludeFooter(document: any, total: number) {
-  const label = includeTotalLabel(parseInclude(document.includeOptions));
-  if (!label) return "";
-  return `<div class="discount-price-footer"><p>${escapeHtml(label)}</p><p>${formatPounds(total)}</p></div>`;
-}
-
-function renderPdfLineItems(items: any[] = []) {
-  const rows = items.filter((item) => item?.title || item?.description || Number(item?.unitPrice || 0));
+function renderReferenceItemList(items: any[] = []) {
+  const rows = items.filter((item) => item?.title?.trim() || Number(item?.unitPrice || 0));
   if (!rows.length) return "";
-  return rows
+  const listItems = rows
     .map((item) => {
-      const quantity = Number(item.quantity || 0);
-      const unitPrice = Number(item.unitPrice || 0);
-      const total = quantity * unitPrice;
-      const detail = item.description ? `<br><span style="font-size:12px;color:#555;">${escapeHtml(item.description)}</span>` : "";
-      return `<div class="job-description-div" style="justify-content:space-between;gap:20px;">
-        <p><strong>${escapeHtml(item.title || "-")}</strong>${detail}<br><span style="font-size:12px;color:#666;">Qty ${quantity} x ${formatPounds(unitPrice)}</span></p>
-        <p style="white-space:nowrap;font-weight:bold;">${formatPounds(total)}</p>
-      </div>`;
+      const desc = item.description?.trim() ? ` - ${escapeHtml(item.description)}` : "";
+      const rowTotal = Number(item.quantity || 0) * Number(item.unitPrice || 0);
+      return `<li><strong>${escapeHtml(item.title || "-")}</strong>${desc}: ${formatPounds(rowTotal)}</li>`;
     })
     .join("");
+  return `<ul>${listItems}</ul>`;
 }
 
-function renderPaymentMethodSection(document: any, type: string) {
-  if (type === "INVOICE") {
-    return `<div class="payment-section">
-      <p class="payment-heading">Payment Method</p>
-      <div class="bank-card">
-        <p class="bank-title">Preferred Payment Method - Bank Transfer</p>
-        <ul class="bank-list">
-          <li><strong>Bank Name:</strong> <span>Barclays Bank</span></li>
-          <li><strong>Account Name:</strong> <span>E electrics limited</span></li>
-          <li><strong>Account Number:</strong> <span class="highlight">23929884</span></li>
-          <li><strong>Sort Code:</strong> <span class="highlight">20-25-19</span></li>
-        </ul>
-        <p style="font-size: 11px; color: #666; margin-top: 15px; margin-bottom: 0px; font-style: italic; text-align: center;">Please use invoice number as reference</p>
-      </div>
-    </div>`;
-  }
-
-  return `<div class="payment-section">
-    <p class="payment-heading">Payment Method</p>
-    <table class="payment-grid">
-      <tr class="payment-tr">
-        <td class="payment-td" colspan="2">
-          <ul class="payment-ul">
-            <li><strong>Bank Name:</strong> &nbsp;Barclays Bank</li>
-            <li><strong>Account Name:</strong> &nbsp;E electrics limited</li>
-            <li><strong>Account No:</strong> &nbsp;23929884</li>
-            <li><strong>SortCode:</strong> &nbsp;202519</li>
-          </ul>
-        </td>
-      </tr>
-    </table>
-  </div>`;
+function stripRedundantItemList(description: string, items: any[]) {
+  const text = String(description ?? "").trim();
+  if (!text || !items.length) return text;
+  const normalizedItems = items
+    .filter((item) => item?.title?.trim())
+    .map((item) => {
+      const d = item.description?.trim() ? ` - ${escapeHtml(item.description)}` : "";
+      const total = Number(item.quantity || 0) * Number(item.unitPrice || 0);
+      return `<li><strong>${escapeHtml(item.title)}</strong>${d}: ${formatPounds(total)}</li>`;
+    })
+    .join("");
+  const autoList = normalizedItems ? `<ul>${normalizedItems}</ul>` : "";
+  return autoList && text.startsWith(autoList) ? text.slice(autoList.length).trim() : text;
 }
 
 function includeTotalLabel(includes: string[]) {
@@ -740,29 +670,6 @@ function formatPounds(value: number) {
   return `£ ${value.toLocaleString("en-GB", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
-function publicPaymentUrl(document: any) {
-  return `${publicApiBaseUrl()}/public/payments/${document.id}`;
-}
-
-function publicApiBaseUrl() {
-  const configured = process.env.PUBLIC_API_URL || process.env.API_PUBLIC_URL;
-  if (configured) return configured.split(",")[0].trim().replace(/\/$/, "");
-
-  const appBase = (process.env.PUBLIC_APP_URL || process.env.WEB_ORIGIN || "http://localhost:5174").split(",")[0].trim();
-  try {
-    const url = new URL(appBase);
-    if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
-      url.port = process.env.PORT || "3000";
-    }
-    url.pathname = "/api";
-    url.search = "";
-    url.hash = "";
-    return url.toString().replace(/\/$/, "");
-  } catch {
-    return "http://localhost:3000/api";
-  }
-}
-
 function amount(value: unknown) {
   const numeric = Number(value ?? 0);
   return Number.isFinite(numeric) ? numeric : 0;
@@ -789,8 +696,4 @@ function escapeHtml(value: unknown) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
-}
-
-function escapeAttribute(value: unknown) {
-  return escapeHtml(value).replace(/`/g, "&#096;");
 }

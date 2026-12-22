@@ -1,5 +1,5 @@
 import { Type } from "class-transformer";
-import { IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, ValidateNested } from "class-validator";
+import { ArrayMinSize, IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, ValidateNested } from "class-validator";
 import { UpsertClientDto } from "../clients/dto";
 
 export const documentTypes = ["BOOKING", "INVOICE", "QUOTATION"] as const;
@@ -234,4 +234,46 @@ export class RecordPaymentDto {
   @IsOptional()
   @IsString()
   paidAt?: string;
+}
+
+export class BulkDeleteDocumentsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsString({ each: true })
+  ids: string[];
+}
+
+export class BulkUpdateDocumentsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsString({ each: true })
+  ids: string[];
+
+  @IsOptional()
+  @IsIn(documentStatuses)
+  status?: DocumentStatusValue;
+
+  @IsOptional()
+  @IsIn(["PAID", "NOT_PAID", "PARTIALLY_PAID"])
+  paymentStatus?: "PAID" | "NOT_PAID" | "PARTIALLY_PAID";
+
+  @IsOptional()
+  @IsBoolean()
+  bookingConfirmed?: boolean;
+
+  @IsOptional()
+  @IsString()
+  issueDate?: string;
+
+  @IsOptional()
+  @IsString()
+  dueDate?: string;
+
+  @IsOptional()
+  @IsString()
+  bookingDate?: string;
+
+  @IsOptional()
+  @IsString()
+  emailNote?: string;
 }

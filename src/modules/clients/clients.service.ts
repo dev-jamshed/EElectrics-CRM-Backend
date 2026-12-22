@@ -1,6 +1,6 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../common/prisma.service";
-import { UpsertClientDto } from "./dto";
+import { BulkUpdateClientsDto, UpsertClientDto } from "./dto";
 
 @Injectable()
 export class ClientsService {
@@ -130,5 +130,46 @@ export class ClientsService {
         notes: dto.notes
       }
     });
+  }
+
+  async remove(id: string) {
+    const existing = await this.prisma.client.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) throw new NotFoundException("Client not found");
+
+    await this.bulkRemove([id]);
+    return { id, deleted: true };
+  }
+
+  async bulkUpdate(dto: BulkUpdateClientsDto) {
+    const ids = Array.from(new Set(dto.ids.map((id) => id.trim()).filter(Boolean)));
+    if (!ids.length) throw new BadRequestException("No client IDs provided");
+
+    const data: { company?: string | null; notes?: string | null } = {};
+    if (dto.company !== undefined) data.company = dto.company.trim() || null;
+    if (dto.notes !== undefined) data.notes = dto.notes.trim() || null;
+    if (!Object.keys(data).length) {
+      throw new BadRequestException("Specify at least one field to update");
+    }
+
+    const result = await this.prisma.client.updateMany({
+      where: { id: { in: ids } },
+      data
+    });
+
+    return { updatedCount: result.count, ids };
+  }
+
+  async bulkRemove(rawIds: string[]) {
+    const ids = Array.from(new Set(rawIds.map((id) => id.trim()).filter(Boolean)));
+    if (!ids.length) throw new BadRequestException("No client IDs provided");
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.caseFile.updateMany({ where: { clientId: { in: ids } }, data: { clientId: null } });
+      await tx.document.updateMany({ where: { clientId: { in: ids } }, data: { clientId: null } });
+      await tx.emailThread.updateMany({ where: { clientId: { in: ids } }, data: { clientId: null } });
+      return tx.client.deleteMany({ where: { id: { in: ids } } });
+    });
+
+    return { deletedCount: result.count, ids };
   }
 }

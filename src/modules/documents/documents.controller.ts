@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Query } from "@nestjs/common";
-import { CloneDocumentDto, CreateDocumentDto, DocumentTypeValue, RecordPaymentDto, UpdateDocumentDto } from "./dto";
+import { BulkDeleteDocumentsDto, BulkUpdateDocumentsDto, CloneDocumentDto, CreateDocumentDto, DocumentTypeValue, RecordPaymentDto, UpdateDocumentDto } from "./dto";
 import { DocumentsService } from "./documents.service";
 
 @Controller("documents")
@@ -19,6 +19,16 @@ export class DocumentsController {
   @Get(":id")
   detail(@Param("id") id: string) {
     return this.documents.detail(id);
+  }
+
+  @Post("bulk-update")
+  bulkUpdate(@Body() dto: BulkUpdateDocumentsDto) {
+    return this.documents.bulkUpdate(dto);
+  }
+
+  @Post("bulk-delete")
+  bulkRemove(@Body() dto: BulkDeleteDocumentsDto) {
+    return this.documents.bulkRemove(dto.ids);
   }
 
   @Post()
